@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grush Live Capture</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --text: #1d2330; --muted: #6b7385;
+    --line: #e2e5ec; --accent: #2f5bea; --accent-d: #2447c0;
+    --rec: #d93a3a; --ok: #1f9d55;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 16px; }
+  h1 { font-size: 1.35rem; margin: 8px 0 2px; }
+  .sub { color: var(--muted); font-size: .9rem; margin-bottom: 14px; }
+  .card {
+    background: var(--card); border: 1px solid var(--line);
+    border-radius: 12px; padding: 14px 16px; margin-bottom: 12px;
+  }
+  .card h2 { font-size: .8rem; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  button {
+    font: inherit; font-weight: 600; cursor: pointer;
+    border: 1px solid var(--line); background: #fff; color: var(--text);
+    padding: 10px 14px; border-radius: 10px; min-height: 44px;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover:not(:disabled) { background: var(--accent-d); }
+  button.rec { background: var(--rec); border-color: var(--rec); color: #fff; }
+  .seg button { flex: 1 1 auto; }
+  .seg button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .modes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .modes button.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .field { margin: 10px 0 0; }
+  .field label { display: flex; justify-content: space-between; font-size: .9rem; margin-bottom: 2px; }
+  .field output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; accent-color: var(--accent); height: 28px; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: .95rem; cursor: pointer; }
+  .check input { width: 20px; height: 20px; accent-color: var(--accent); }
+  .meter { height: 10px; background: var(--line); border-radius: 6px; overflow: hidden; margin-top: 12px; }
+  .meter i { display: block; height: 100%; width: 0; background: var(--ok); transition: width .06s linear; }
+  .status { font-size: .9rem; margin-top: 10px; min-height: 1.3em; color: var(--muted); }
+  .status.err { color: var(--rec); }
+  .status.ok { color: var(--ok); }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #c3c8d4; margin-right: 6px; }
+  .dot.live { background: var(--ok); }
+  .dot.recording { background: var(--rec); animation: blink 1s infinite; }
+  @keyframes blink { 50% { opacity: .3; } }
+  audio { width: 100%; margin-top: 10px; }
+  a.dl { display: inline-block; margin-top: 10px; color: var(--accent); font-weight: 600; }
+  .hint { font-size: .82rem; color: var(--muted); margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Grush Live Capture</h1>
+  <div class="sub">Przechwytywanie dźwięku, obróbka na żywo i nagrywanie wyniku.</div>
+
+  <div class="card">
+    <h2>1. Źródło i przechwytywanie</h2>
+    <div class="row seg" id="srcSeg">
+      <button data-src="system" class="on">Dźwięk systemu / karty</button>
+      <button data-src="mic">Mikrofon</button>
+    </div>
+    <div class="row" style="margin-top:10px">
+      <button id="btnStart" class="primary">▶ START CAPTURE</button>
+      <button id="btnStop" disabled>■ STOP CAPTURE</button>
+    </div>
+    <label class="check" style="margin-top:12px">
+      <input type="checkbox" id="monitor"> Odsłuch przetworzonego dźwięku (tylko na słuchawkach!)
+    </label>
+    <div class="meter"><i id="meterBar"></i></div>
+    <div class="status" id="status"><span class="dot" id="dot"></span><span id="statusText">Gotowe. Wybierz źródło i naciśnij START CAPTURE.</span></div>
+    <div class="hint">Dźwięk systemu: w oknie przeglądarki wybierz kartę/ekran i zaznacz „Udostępnij dźwięk”. Działa w Chrome/Edge na komputerze.</div>
+  </div>
+
+  <div class="card">
+    <h2>2. Tryb przetwarzania</h2>
+    <div class="modes" id="modes"></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Analog Finish</h2>
+    <div class="field"><label>Drive <output id="oDrive">0%</output></label><input type="range" id="drive" min="0" max="100" value="0"></div>
+    <div class="field"><label>Warmth <output id="oWarmth">0%</output></label><input type="range" id="warmth" min="0" max="100" value="0"></div>
+  </div>
+
+  <div class="card">
+    <h2>4. Live Voice FX – echo</h2>
+    <label class="check"><input type="checkbox" id="echoOn"> Echo włączone</label>
+    <div class="field"><label>Czas <output id="oTime">250 ms</output></label><input type="range" id="echoTime" min="50" max="1000" value="250"></div>
+    <div class="field"><label>Feedback <output id="oFb">35%</output></label><input type="range" id="echoFb" min="0" max="85" value="35"></div>
+    <div class="field"><label>Dry / Wet <output id="oMix">30% wet</output></label><input type="range" id="echoMix" min="0" max="100" value="30"></div>
+  </div>
+
+  <div class="card">
+    <h2>5. Nagrywanie wyniku</h2>
+    <div class="row">
+      <button id="btnRecStart" class="rec" disabled>● Start Nagrywania</button>
+      <button id="btnRecStop" disabled>■ Stop Nagrywania</button>
+      <span id="recTime" class="hint" style="margin:0">00:00</span>
+    </div>
+    <div id="recOut"></div>
+    <div class="hint">Nagrywanie działa, gdy przechwytywanie jest włączone. Po zatrzymaniu pojawi się odsłuch i link do pobrania.</div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var TC = 0.015; // stała czasowa setTargetAtTime
+
+  var MODES = [
+    { name: 'Bypass',            hp: 10,  ls: 0,  m1: 0,    m2: 0,    hs: 0,  lp: 20000, th: 0,   ra: 1,  mk: 1 },
+    { name: 'Warm / Chest',      hp: 60,  ls: 4,  m1: -2,   m2: -1.5, hs: -1, lp: 16000, th: -24, ra: 2,  mk: 1.1 },
+    { name: 'Broadcast Punch',   hp: 80,  ls: 2,  m1: -1,   m2: 3,    hs: 1,  lp: 18000, th: -22, ra: 4,  mk: 1.3 },
+    { name: 'Air / Crisp',       hp: 90,  ls: -1, m1: -2.5, m2: -1,   hs: 5,  lp: 20000, th: -20, ra: 2,  mk: 1.0 },
+    { name: 'Telephone / Lo-Fi', hp: 400, ls: -6, m1: 4,    m2: 0,    hs: -6, lp: 3400,  th: -20, ra: 3,  mk: 1.4 },
+    { name: 'Radio Limiter',     hp: 100, ls: 1,  m1: 0,    m2: 2,    hs: 1,  lp: 12000, th: -16, ra: 20, mk: 1.6 }
+  ];
+
+  var $ = function (id) { return document.getElementById(id); };
+
+  var ctx = null, nodes = null;
+  var source = 'system', modeIdx = 0;
+  var stream = null, srcNode = null, capturing = false;
+  var recorder = null, recChunks = [], recTimer = null, recStart = 0, recUrl = null;
+  var meterRaf = 0, meterBuf = null;
+
+  /* ---------- AudioContext: zawsze zdefiniowany ---------- */
+  function getCtx() {
+    if (!ctx) {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('Ta przeglądarka nie obsługuje Web Audio API.');
+      ctx = new AC({ latencyHint: 'interactive' });
+      buildGraph();
+    }
+    if (ctx.state === 'suspended') { try { ctx.resume(); } catch (e) { /* ignoruj */ } }
+    return ctx;
+  }
+
+  function makeCurve(drive, warmth) {
+    var n = 2048, c = new Float32Array(n);
+    var k = 1 + drive / 100 * 9;          // 1..10
+    var bias = warmth / 100 * 0.25;       // asymetria = parzyste harmoniczne
+    var off = Math.tanh(k * bias);
+    var norm = Math.max(Math.tanh(k * (1 + bias)) - off, Math.abs(Math.tanh(k * (-1 + bias)) - off)) || 1;
+    for (var i = 0; i < n; i++) {
+      var x = i * 2 / (n - 1) - 1;
+      c[i] = (Math.tanh(k * (x + bias)) - off) / norm;
+    }
+    return c;
+  }
+
+  function buildGraph() {
+    var n = {};
+    n.inGain = ctx.createGain();
+    n.hp = ctx.createBiquadFilter(); n.hp.type = 'highpass'; n.hp.Q.value = 0.7;
+    n.ls = ctx.createBiquadFilter(); n.ls.type = 'lowshelf'; n.ls.frequency.value = 200;
+    n.m1 = ctx.createBiquadFilter(); n.m1.type = 'peaking'; n.m1.frequency.value = 1200; n.m1.Q.value = 1;
+    n.m2 = ctx.createBiquadFilter(); n.m2.type = 'peaking'; n.m2.frequency.value = 3000; n.m2.Q.value = 1;
+    n.hs = ctx.createBiquadFilter(); n.hs.type = 'highshelf'; n.hs.frequency.value = 9000;
+    n.lp = ctx.createBiquadFilter(); n.lp.type = 'lowpass'; n.lp.Q.value = 0.7; n.lp.frequency.value = 20000;
+    n.comp = ctx.createDynamicsCompressor();
+    n.comp.knee.value = 6; n.comp.attack.value = 0.005; n.comp.release.value = 0.12;
+    n.makeup = ctx.createGain();
+
+    n.shaper = ctx.createWaveShaper();
+    n.shaper.curve = makeCurve(0, 0);
+    n.shaper.oversample = '2x';
+    n.warmShelf = ctx.createBiquadFilter(); n.warmShelf.type = 'lowshelf'; n.warmShelf.frequency.value = 250;
+    n.shaperTrim = ctx.createGain();
+
+    n.echoDry = ctx.createGain();
+    n.echoWet = ctx.createGain(); n.echoWet.gain.value = 0;
+    n.delay = ctx.createDelay(2); n.delay.delayTime.value = 0.25;
+    n.fb = ctx.createGain(); n.fb.gain.value = 0.35;
+    n.sum = ctx.createGain();
+
+    n.master = ctx.createGain();
+    n.analyser = ctx.createAnalyser(); n.analyser.fftSize = 1024;
+    n.monitor = ctx.createGain(); n.monitor.gain.value = 0;
+    n.recDest = ctx.createMediaStreamDestination();
+
+    n.inGain.connect(n.hp); n.hp.connect(n.ls); n.ls.connect(n.m1); n.m1.connect(n.m2);
+    n.m2.connect(n.hs); n.hs.connect(n.lp); n.lp.connect(n.comp); n.comp.connect(n.makeup);
+    n.makeup.connect(n.shaper); n.shaper.connect(n.warmShelf); n.warmShelf.connect(n.shaperTrim);
+
+    n.shaperTrim.connect(n.echoDry); n.echoDry.connect(n.sum);
+    n.shaperTrim.connect(n.delay); n.delay.connect(n.echoWet); n.echoWet.connect(n.sum);
+    n.delay.connect(n.fb); n.fb.connect(n.delay);
+
+    n.sum.connect(n.master);
+    n.master.connect(n.analyser);
+    n.master.connect(n.recDest);
+    n.master.connect(n.monitor); n.monitor.connect(ctx.destination);
+
+    nodes = n;
+    meterBuf = new Uint8Array(n.analyser.fftSize);
+    applyMode(modeIdx, true);
+    applyAnalog();
+    applyEcho();
+    applyMonitor();
+  }
+
+  function setP(param, v) {
+    param.setTargetAtTime(v, ctx.currentTime, TC);
+  }
+
+  function applyMode(i, instant) {
+    modeIdx = i;
+    var m = MODES[i];
+    Array.prototype.forEach.call($('modes').children, function (b, j) { b.classList.toggle('on', j === i); });
+    if (!nodes) return;
+    setP(nodes.hp.frequency, m.hp);
+    setP(nodes.ls.gain, m.ls);
+    setP(nodes.m1.gain, m.m1);
+    setP(nodes.m2.gain, m.m2);
+    setP(nodes.hs.gain, m.hs);
+    setP(nodes.lp.frequency, m.lp);
+    setP(nodes.comp.threshold, m.th);
+    setP(nodes.comp.ratio, m.ra);
+    setP(nodes.makeup.gain, m.mk);
+  }
+
+  function applyAnalog() {
+    var d = +$('drive').value, w = +$('warmth').value;
+    $('oDrive').textContent = d + '%';
+    $('oWarmth').textContent = w + '%';
+    if (!nodes) return;
+    nodes.shaper.curve = makeCurve(d, w);
+    setP(nodes.warmShelf.gain, w / 100 * 5);
+    setP(nodes.shaperTrim.gain, 1 - d / 100 * 0.25);
+  }
+
+  function applyEcho() {
+    var on = $('echoOn').checked;
+    var t = +$('echoTime').value, fb = +$('echoFb').value, mix = +$('echoMix').value;
+    $('oTime').textContent = t + ' ms';
+    $('oFb').textContent = fb + '%';
+    $('oMix').textContent = mix + '% wet';
+    if (!nodes) return;
+    setP(nodes.delay.delayTime, t / 1000);
+    setP(nodes.fb.gain, fb / 100);
+    setP(nodes.echoWet.gain, on ? mix / 100 : 0);
+    setP(nodes.echoDry.gain, on ? 1 - mix / 100 * 0.5 : 1);
+  }
+
+  function applyMonitor() {
+    if (!nodes) return;
+    setP(nodes.monitor.gain, $('monitor').checked ? 1 : 0);
+  }
+
+  /* ---------- Status ---------- */
+  function setStatus(text, kind) {
+    $('statusText').textContent = text;
+    var s = $('status');
+    s.className = 'status' + (kind ? ' ' + kind : '');
+  }
+  function setDot(cls) { $('dot').className = 'dot' + (cls ? ' ' + cls : ''); }
+
+  function updateButtons() {
+    $('btnStart').disabled = capturing;
+    $('btnStop').disabled = !capturing;
+    var rec = recorder && recorder.state === 'recording';
+    $('btnRecStart').disabled = !capturing || rec;
+    $('btnRecStop').disabled = !rec;
+    Array.prototype.forEach.call($('srcSeg').children, function (b) { b.disabled = capturing; });
+  }
+
+  /* ---------- Przechwytywanie ---------- */
+  function startCapture() {
+    var c;
+    try { c = getCtx(); } catch (e) { setStatus(e.message, 'err'); return; }
+    var off = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    var p;
+    if (source === 'mic') {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setStatus('Mikrofon niedostępny w tej przeglądarce (wymagane https lub localhost).', 'err'); return;
+      }
+      p = navigator.mediaDevices.getUserMedia({ audio: off, video: false });
+    } else {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+        setStatus('Przechwytywanie dźwięku systemu nie jest obsługiwane (użyj Chrome/Edge na komputerze).', 'err'); return;
+      }
+      p = navigator.mediaDevices.getDisplayMedia({ video: true, audio: off });
+    }
+    setStatus('Czekam na zgodę przeglądarki…');
+    p.then(function (s) {
+      var audioTracks = s.getAudioTracks();
+      s.getVideoTracks().forEach(function (t) { t.stop(); s.removeTrack(t); });
+      if (!audioTracks.length) {
+        s.getTracks().forEach(function (t) { t.stop(); });
+        setStatus('Nie wykryto dźwięku. Zaznacz „Udostępnij dźwięk” w oknie wyboru.', 'err');
+        return;
+      }
+      stream = new MediaStream(audioTracks);
+      audioTracks[0].addEventListener('ended', function () { stopCapture('Źródło dźwięku zostało zakończone.'); });
+      srcNode = c.createMediaStreamSource(stream);
+      srcNode.connect(nodes.inGain);
+      capturing = true;
+      setDot('live');
+      setStatus('Przechwytywanie aktywne – dźwięk jest przetwarzany na żywo.', 'ok');
+      startMeter();
+      updateButtons();
+    }).catch(function (err) {
+      var msg = err && err.name === 'NotAllowedError' ? 'Brak zgody na przechwytywanie.' :
+                err && err.name === 'NotFoundError' ? 'Nie znaleziono urządzenia audio.' :
+                'Błąd przechwytywania: ' + (err && err.message ? err.message : err);
+      setStatus(msg, 'err');
+      setDot('');
+    });
+  }
+
+  function stopCapture(msg) {
+    if (recorder && recorder.state === 'recording') stopRecording();
+    if (srcNode) { try { srcNode.disconnect(); } catch (e) { /* ignoruj */ } srcNode = null; }
+    if (stream) { stream.getTracks().forEach(function (t) { t.stop(); }); stream = null; }
+    capturing = false;
+    stopMeter();
+    setDot('');
+    setStatus(msg || 'Przechwytywanie zatrzymane.');
+    updateButtons();
+  }
+
+  /* ---------- Miernik ---------- */
+  function startMeter() {
+    stopMeter();
+    (function loop() {
+      if (!nodes || !capturing) return;
+      nodes.analyser.getByteTimeDomainData(meterBuf);
+      var peak = 0;
+      for (var i = 0; i < meterBuf.length; i++) {
+        var v = Math.abs(meterBuf[i] - 128) / 128;
+        if (v > peak) peak = v;
+      }
+      var bar = $('meterBar');
+      bar.style.width = Math.min(100, peak * 110) + '%';
+      bar.style.background = peak > 0.95 ? '#d93a3a' : '#1f9d55';
+      meterRaf = requestAnimationFrame(loop);
+    })();
+  }
+  function stopMeter() {
+    cancelAnimationFrame(meterRaf);
+    $('meterBar').style.width = '0';
+  }
+
+  /* ---------- Nagrywanie ---------- */
+  function pickMime() {
+    var list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+    if (!window.MediaRecorder) return null;
+    for (var i = 0; i < list.length; i++) {
+      if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(list[i])) return list[i];
+    }
+    return '';
+  }
+
+  function startRecording() {
+    if (!capturing || !nodes) return;
+    var mime = pickMime();
+    if (mime === null) { setStatus('Ta przeglądarka nie obsługuje nagrywania (MediaRecorder).', 'err'); return; }
+    try {
+      recorder = mime ? new MediaRecorder(nodes.recDest.stream, { mimeType: mime }) : new MediaRecorder(nodes.recDest.stream);
+    } catch (e) {
+      setStatus('Nie udało się uruchomić nagrywania: ' + e.message, 'err'); return;
+    }
+    recChunks = [];
+    if (recUrl) { URL.revokeObjectURL(recUrl); recUrl = null; }
+    $('recOut').innerHTML = '';
+    recorder.ondataavailable = function (e) { if (e.data && e.data.size) recChunks.push(e.data); };
+    recorder.onstop = finishRecording;
+    recorder.start(1000);
+    recStart = Date.now();
+    recTimer = setInterval(function () {
+      var s = Math.floor((Date.now() - recStart) / 1000);
+      $('recTime').textContent = ('0' + Math.floor(s / 60)).slice(-2) + ':' + ('0' + s % 60).slice(-2);
+    }, 500);
+    setDot('recording');
+    setStatus('Nagrywanie w toku…', 'ok');
+    updateButtons();
+  }
+
+  function stopRecording() {
+    if (recorder && recorder.state === 'recording') recorder.stop();
+    clearInterval(recTimer);
+  }
+
+  function finishRecording() {
+    clearInterval(recTimer);
+    var type = (recorder && recorder.mimeType) || 'audio/webm';
+    var blob = new Blob(recChunks, { type: type });
+    if (!blob.size) { setStatus('Nagranie jest puste.', 'err'); updateButtons(); return; }
+    var ext = type.indexOf('ogg') >= 0 ? 'ogg' : type.indexOf('mp4') >= 0 ? 'm4a' : 'webm';
+    var d = new Date(), p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+    var name = 'grush-nagranie-' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds()) + '.' + ext;
+    recUrl = URL.createObjectURL(blob);
+    $('recOut').innerHTML = '<audio controls src="' + recUrl + '"></audio>' +
+      '<a class="dl" href="' + recUrl + '" download="' + name + '">⬇ Pobierz nagranie (' + name + ')</a>';
+    setDot(capturing ? 'live' : '');
+    setStatus('Nagranie gotowe do pobrania.', 'ok');
+    updateButtons();
+  }
+
+  /* ---------- Start UI ---------- */
+  function init() {
+    var box = $('modes');
+    MODES.forEach(function (m, i) {
+      var b = document.createElement('button');
+      b.textContent = m.name;
+      b.addEventListener('click', function () { applyMode(i); });
+      box.appendChild(b);
+    });
+    applyMode(0);
+
+    Array.prototype.forEach.call($('srcSeg').children, function (b) {
+      b.addEventListener('click', function () {
+        if (capturing) return;
+        source = b.dataset.src;
+        Array.prototype.forEach.call($('srcSeg').children, function (x) { x.classList.toggle('on', x === b); });
+      });
+    });
+
+    $('btnStart').addEventListener('click', startCapture);
+    $('btnStop').addEventListener('click', function () { stopCapture(); });
+    $('btnRecStart').addEventListener('click', startRecording);
+    $('btnRecStop').addEventListener('click', stopRecording);
+    $('monitor').addEventListener('change', applyMonitor);
+    ['drive', 'warmth'].forEach(function (id) { $(id).addEventListener('input', applyAnalog); });
+    ['echoOn', 'echoTime', 'echoFb', 'echoMix'].forEach(function (id) {
+      $(id).addEventListener('input', applyEcho);
+      $(id).addEventListener('change', applyEcho);
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && ctx && ctx.state === 'suspended' && capturing) { try { ctx.resume(); } catch (e) { /* ignoruj */ } }
+    });
+    updateButtons();
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();
+</script>
+</body>
+</html>

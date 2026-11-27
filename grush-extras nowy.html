@@ -1,0 +1,212 @@
+<!-- ===================== GRUSH EXTRAS: Capture + Pre-Chain + Analog Finish & Live Voice FX =====================
+ WKLEJ: 1) <style> do <head>  2) <section id="gx"> do panelu głównego (po zalogowaniu)  3) <script> tuż przed </body>
+ PODPIĘCIE (jedyne miejsce do edycji): w skrypcie zmień GX_GET_CTX na swój AudioContext, a potem połącz graf (patrz sekcja WIRING).
+============================================================================================================ -->
+
+<!-- 1) STYLE -->
+<style>
+#gx{--bg:#0a1228;--pan:#101b3a;--line:#2a3a6b;--gold:#d4af37;--gold2:#f0d27a;--txt:#e8e2c8;--mut:#8d95b5;
+ background:var(--pan);border:1px solid var(--line);border-radius:10px;padding:14px;margin:12px 0;color:var(--txt);font:13px/1.4 system-ui,sans-serif}
+#gx h3{margin:0 0 8px;font-size:12px;letter-spacing:.14em;color:var(--gold);text-transform:uppercase}
+#gx .gx-blk{padding:10px 0;border-top:1px solid var(--line)}#gx .gx-blk:first-of-type{border-top:0;padding-top:0}
+#gx button{background:var(--bg);color:var(--gold);border:1px solid var(--gold);border-radius:6px;padding:8px 12px;margin:3px 3px 3px 0;
+ cursor:pointer;font:600 12px system-ui;letter-spacing:.05em;min-height:36px}
+#gx button:hover{background:#16224a}
+#gx button.on{background:var(--gold);color:var(--bg)}
+#gx button:disabled{opacity:.4;cursor:default}
+#gx .gx-row{display:flex;align-items:center;gap:10px;margin:6px 0;flex-wrap:wrap}
+#gx .gx-row label{min-width:92px;color:var(--mut)}
+#gx input[type=range]{flex:1;min-width:140px;accent-color:var(--gold)}
+#gx output{min-width:42px;text-align:right;color:var(--gold2)}
+#gx #gx-status{color:var(--mut);font-size:12px;margin-top:4px;min-height:16px}
+</style>
+
+<!-- 2) UI -->
+<section id="gx">
+ <div class="gx-blk">
+  <h3>Dźwięk systemowy</h3>
+  <button id="gx-cap-start">START CAPTURE</button>
+  <button id="gx-cap-stop" disabled>STOP CAPTURE</button>
+  <div id="gx-status"></div>
+ </div>
+ <div class="gx-blk">
+  <h3>Pre-Chain · 6 trybów</h3>
+  <div id="gx-modes"></div>
+ </div>
+ <div class="gx-blk">
+  <h3>Analog Finish &amp; Live Voice FX</h3>
+  <div class="gx-row"><label for="gx-drive">Drive / Warmth</label><input id="gx-drive" type="range" min="0" max="100" value="0"><output id="gx-drive-o">0%</output></div>
+  <div class="gx-row"><button id="gx-fx-toggle">LIVE FX: OFF</button></div>
+  <div class="gx-row"><label for="gx-mix">Mix (Dry/Wet)</label><input id="gx-mix" type="range" min="0" max="100" value="30"><output id="gx-mix-o">30%</output></div>
+ </div>
+</section>
+
+<!-- 3) SKRYPT -->
+<script>
+const GX_GET_CTX = () => audioCtx;   // <-- ZMIEŃ na nazwę swojego AudioContext, jeśli inna
+
+const GrushX = (() => {
+  const T = 0.015;                       // stała czasowa wygładzania (bez trzasków)
+  let ctx, ready = false, capStream = null, capSrc = null;
+  const pre = {}, fin = {}, fx = {state: {on:false, mix:.3, drive:0}};
+
+  // presety: hpf, ls[freq,gain], mid[freq,gain,Q], hs[freq,gain], lpf, comp[thr,knee,ratio,att,rel], makeup
+  const MODES = {
+    'Bypass':            {hpf:10,  ls:[120,0],  mid:[2000,0,1],   hs:[8000,0],    lpf:20000, comp:[0,0,1,.003,.25],      mk:1},
+    'Warm / Chest':      {hpf:70,  ls:[180,4],  mid:[2800,-2,1],  hs:[9000,-2],   lpf:18000, comp:[-20,20,3,.01,.25],    mk:1.1},
+    'Broadcast Punch':   {hpf:90,  ls:[150,2],  mid:[3500,3,1],   hs:[8000,2],    lpf:20000, comp:[-24,12,4,.005,.2],    mk:1.2},
+    'Air / Crisp':       {hpf:100, ls:[200,-1], mid:[5000,2,.8],  hs:[10000,6],   lpf:20000, comp:[-18,10,2.5,.003,.15], mk:1},
+    'Telephone / Lo-Fi': {hpf:400, ls:[200,-6], mid:[1800,4,1.5], hs:[3500,-12],  lpf:3400,  comp:[-26,6,6,.002,.1],     mk:1.5},
+    'Radio Limiter':     {hpf:80,  ls:[150,1],  mid:[3000,2,1],   hs:[9000,1],    lpf:18000, comp:[-30,0,20,.001,.08],   mk:1.3}
+  };
+  const sp = (p, v) => p.setTargetAtTime(v, ctx.currentTime, T);
+  const mk = (type, extra) => Object.assign(ctx.createBiquadFilter(), {type}, extra);
+
+  function build() {
+    // ---- PRE-CHAIN (stałe węzły, nigdy nie tworzone w locie)
+    pre.in = ctx.createGain();
+    pre.hpf = mk('highpass'); pre.hpf.Q.value = .707;
+    pre.ls  = mk('lowshelf');
+    pre.mid = mk('peaking');
+    pre.hs  = mk('highshelf');
+    pre.lpf = mk('lowpass'); pre.lpf.Q.value = .707;
+    pre.comp = ctx.createDynamicsCompressor();
+    pre.out = ctx.createGain();
+    pre.in.connect(pre.hpf).connect(pre.ls).connect(pre.mid).connect(pre.hs).connect(pre.lpf).connect(pre.comp).connect(pre.out);
+
+    // ---- ANALOG FINISH (saturacja równoległa: dry/wet, krzywa liczona raz)
+    fin.in = ctx.createGain();
+    fin.dry = ctx.createGain();
+    fin.pre = ctx.createGain();
+    fin.shaper = ctx.createWaveShaper();
+    const n = 2048, c = new Float32Array(n), off = Math.tanh(.15);
+    for (let i = 0; i < n; i++) { const x = i*2/(n-1) - 1; c[i] = Math.tanh(x*1.2 + .15) - off; } // miękka, lekko asymetryczna
+    fin.shaper.curve = c; fin.shaper.oversample = '2x';
+    fin.dc = mk('highpass'); fin.dc.frequency.value = 20;
+    fin.tone = mk('lowpass'); fin.tone.frequency.value = 16000; fin.tone.Q.value = .5;
+    fin.wet = ctx.createGain();
+    fin.sum = ctx.createGain();
+    fin.in.connect(fin.dry).connect(fin.sum);
+    fin.in.connect(fin.pre).connect(fin.shaper).connect(fin.dc).connect(fin.tone).connect(fin.wet).connect(fin.sum);
+
+    // ---- LIVE VOICE FX (echo/pogłos: delay + feedback z tłumieniem górnym)
+    fx.dry = ctx.createGain();
+    fx.send = ctx.createGain();
+    fx.delay = ctx.createDelay(1); fx.delay.delayTime.value = .28;
+    fx.damp = mk('lowpass'); fx.damp.frequency.value = 3500; fx.damp.Q.value = .5;
+    fx.fb = ctx.createGain(); fx.fb.gain.value = .4;
+    fx.wet = ctx.createGain();
+    fin.out = ctx.createGain();
+    fin.sum.connect(fx.dry).connect(fin.out);
+    fin.sum.connect(fx.send).connect(fx.delay).connect(fx.damp);
+    fx.damp.connect(fx.fb).connect(fx.delay);
+    fx.damp.connect(fx.wet).connect(fin.out);
+
+    applyMode('Bypass', true); applyDrive(0, true); applyFx(true);
+    ready = true;
+  }
+
+  function applyMode(name, instant) {
+    const m = MODES[name]; if (!m) return;
+    const s = instant ? (p,v) => { p.value = v; } : sp;
+    s(pre.hpf.frequency, m.hpf);
+    s(pre.ls.frequency, m.ls[0]);  s(pre.ls.gain, m.ls[1]);
+    s(pre.mid.frequency, m.mid[0]); s(pre.mid.gain, m.mid[1]); s(pre.mid.Q, m.mid[2]);
+    s(pre.hs.frequency, m.hs[0]);  s(pre.hs.gain, m.hs[1]);
+    s(pre.lpf.frequency, m.lpf);
+    s(pre.comp.threshold, m.comp[0]); s(pre.comp.knee, m.comp[1]); s(pre.comp.ratio, m.comp[2]);
+    s(pre.comp.attack, m.comp[3]);   s(pre.comp.release, m.comp[4]);
+    s(pre.out.gain, m.mk);
+  }
+
+  function applyDrive(pct, instant) {
+    fx.state.drive = pct;
+    const d = pct/100, s = instant ? (p,v) => { p.value = v; } : sp;
+    s(fin.dry.gain, 1 - d);
+    s(fin.wet.gain, d / (1 + .35*4*d));     // kompensacja głośności
+    s(fin.pre.gain, 1 + 4*d);
+    s(fin.tone.frequency, 16000 - 7000*d);  // ciepło: delikatne ściszenie góry
+  }
+
+  function applyFx(instant) {
+    const s = instant ? (p,v) => { p.value = v; } : sp;
+    const m = fx.state.on ? fx.state.mix : 0;
+    s(fx.dry.gain, Math.cos(m*Math.PI/2));
+    s(fx.wet.gain, Math.sin(m*Math.PI/2));
+    s(fx.send.gain, fx.state.on ? 1 : 0);
+  }
+
+  async function startCapture() {
+    ensure(); if (ctx.state === 'suspended') await ctx.resume();
+    if (capStream) return;
+    const off = {echoCancellation:false, noiseSuppression:false, autoGainControl:false};
+    const s = await navigator.mediaDevices.getDisplayMedia({video:true, audio:off});
+    s.getVideoTracks().forEach(t => t.stop());
+    const at = s.getAudioTracks();
+    if (!at.length) { s.getTracks().forEach(t => t.stop()); throw new Error('Brak ścieżki audio — zaznacz „Udostępnij dźwięk" w oknie wyboru.'); }
+    try { await at[0].applyConstraints(off); } catch (e) {}
+    capStream = new MediaStream(at);
+    capSrc = ctx.createMediaStreamSource(capStream);
+    capSrc.connect(pre.in);
+    at[0].addEventListener('ended', stopCapture);
+  }
+
+  function stopCapture() {
+    if (capSrc) { try { capSrc.disconnect(); } catch (e) {} capSrc = null; }
+    if (capStream) { capStream.getTracks().forEach(t => t.stop()); capStream = null; }
+    ui.capState(false);
+  }
+
+  function ensure() { if (!ready) { ctx = GX_GET_CTX(); build(); } return api; }
+
+  const api = {
+    ensure, startCapture, stopCapture, applyMode,
+    get preIn(){ return ensure(), pre.in; },  get preOut(){ return ensure(), pre.out; },
+    get finIn(){ return ensure(), fin.in; },  get finOut(){ return ensure(), fin.out; },
+    setDrive: p => { ensure(); applyDrive(p); },
+    setMix: p => { ensure(); fx.state.mix = p/100; applyFx(); },
+    setFx: on => { ensure(); fx.state.on = on; applyFx(); },
+    modes: Object.keys(MODES)
+  };
+
+  // ---- UI
+  const $ = id => document.getElementById(id);
+  const ui = {
+    capState(on) { $('gx-cap-start').disabled = on; $('gx-cap-stop').disabled = !on; },
+    msg(t) { $('gx-status').textContent = t; }
+  };
+  const box = $('gx-modes');
+  api.modes.forEach((n, i) => {
+    const b = document.createElement('button'); b.textContent = n; if (!i) b.className = 'on';
+    b.onclick = () => { api.ensure(); applyMode(n); [...box.children].forEach(x => x.classList.remove('on')); b.classList.add('on'); };
+    box.appendChild(b);
+  });
+  $('gx-cap-start').onclick = async () => {
+    try { await startCapture(); ui.capState(true); ui.msg('Przechwytywanie aktywne.'); }
+    catch (e) { ui.msg(e.name === 'NotAllowedError' ? 'Anulowano udostępnianie.' : e.message); }
+  };
+  $('gx-cap-stop').onclick = () => { stopCapture(); ui.msg('Zatrzymano.'); };
+  $('gx-drive').oninput = e => { api.setDrive(+e.target.value); $('gx-drive-o').textContent = e.target.value + '%'; };
+  $('gx-mix').oninput = e => { api.setMix(+e.target.value); $('gx-mix-o').textContent = e.target.value + '%'; };
+  $('gx-fx-toggle').onclick = e => {
+    const on = !fx.state.on; api.setFx(on);
+    e.target.classList.toggle('on', on); e.target.textContent = 'LIVE FX: ' + (on ? 'ON' : 'OFF');
+  };
+  return api;
+})();
+
+/* ===================== WIRING (dopasuj do swojego grafu) =====================
+   Źródła (plik / mikrofon)  ->  GrushX.preIn
+   GrushX.preOut             ->  wejście Twojego obecnego łańcucha (czyszczenie/EQ)
+   wyjście Twojego łańcucha  ->  GrushX.finIn
+   GrushX.finOut             ->  audioCtx.destination  ORAZ  Twój węzeł nagrywania/eksportu
+
+   Przykład:
+     // było:   source.connect(cleanIn);   cleanOut.connect(audioCtx.destination);
+     source.connect(GrushX.preIn);
+     GrushX.preOut.connect(cleanIn);
+     cleanOut.connect(GrushX.finIn);
+     GrushX.finOut.connect(audioCtx.destination);
+     GrushX.finOut.connect(recorderDest);   // jeśli masz MediaStreamDestination do zapisu
+============================================================================== */
+</script>
